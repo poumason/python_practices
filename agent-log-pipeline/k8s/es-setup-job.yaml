@@ -1,0 +1,34 @@
+# 一次性建立 ILM / pipeline / index template / artifact-registry；可重複執行。
+# 修改 template 或保留天數後：kubectl delete job es-setup -n agent-logs && kubectl apply -k k8s/
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: es-setup
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: setup
+          image: agent-log-ingest-api
+          command: ["python", "-m", "es_setup.setup"]
+          env:
+            - { name: ES_URL, value: "https://elasticsearch-es-http.elastic.svc:9200" }
+            - { name: ES_CA_CERT, value: /etc/es-ca/ca.crt }
+            - { name: LOG_RETENTION_DAYS, value: "30" }
+            - { name: LOG_ROLLOVER_MAX_AGE, value: "1d" }
+            - { name: LOG_ROLLOVER_MAX_PRIMARY_SHARD_SIZE, value: "30gb" }
+            - { name: LOG_NUMBER_OF_REPLICAS, value: "1" }
+            - { name: REGISTRY_NUMBER_OF_REPLICAS, value: "1" }
+          envFrom:
+            - secretRef: { name: es-setup-secrets }
+          volumeMounts:
+            - { name: es-ca, mountPath: /etc/es-ca, readOnly: true }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 256Mi }
+      volumes:
+        - name: es-ca   # ECK 會建立 <name>-es-http-certs-public；跨 namespace 需自行複製
+          secret: { secretName: elasticsearch-es-http-certs-public }

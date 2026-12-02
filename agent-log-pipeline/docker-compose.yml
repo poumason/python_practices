@@ -1,0 +1,100 @@
+# 本機測試用：單節點 ES（關閉 security）、MinIO、模擬內部 file service 的 nginx、兩個 service。
+# 正式環境請用 k8s/ 底下的 manifest，連到既有的 3 節點 ES。
+#
+#   docker compose up -d --build
+#   ./samples/send_logs.sh
+#   docker compose --profile kibana up -d   # 需要 Kibana 時
+
+x-es-env: &es-env
+  ES_URL: http://elasticsearch:9200
+
+x-allowlist: &allowlist
+  # 兩個 service 共用同一個值；改 .env 後 `docker compose up -d` 會一起重建
+  ARTIFACT_URL_ALLOWLIST: ${ARTIFACT_URL_ALLOWLIST:-fileserver,minio:9000}
+
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.4
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms1g -Xmx1g
+      # ILM 預設每 10 分鐘檢查一次；本機調短，方便觀察 rollover
+      indices.lifecycle.poll_interval: 1m
+    ports: ["9200:9200"]
+    volumes: [esdata:/usr/share/elasticsearch/data]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || exit 1"]
+      interval: 5s
+      timeout: 10s
+      retries: 40
+
+  kibana:
+    profiles: [kibana]
+    image: docker.elastic.co/kibana/kibana:8.17.4
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+    ports: ["5601:5601"]
+    depends_on:
+      elasticsearch: { condition: service_healthy }
+
+  minio:
+    # Docker Hub 的 minio/minio 已停止發布；改用 Chainguard 版（免費只提供 latest，這裡用 digest 鎖定）
+    image: cgr.dev/chainguard/minio@sha256:8cde9032435b9e5c99e2b19a72307e42ee733c8f7e00c918752a146564acae0e
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports: ["9000:9000", "9001:9001"]
+    volumes: [miniodata:/data]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      retries: 20
+
+  # 模擬「內部 file service」：http://fileserver/files/xxx
+  fileserver:
+    image: nginx:1.27-alpine
+    volumes: ["./samples/files:/usr/share/nginx/html/files:ro"]
+    ports: ["8081:80"]
+
+  es-setup:
+    build: { context: ., dockerfile: ingest_api/Dockerfile }
+    command: ["python", "-m", "es_setup.setup"]
+    environment:
+      <<: *es-env
+      LOG_RETENTION_DAYS: "7"
+      LOG_NUMBER_OF_REPLICAS: "0"       # 單節點沒地方放 replica
+      REGISTRY_NUMBER_OF_REPLICAS: "0"
+    depends_on:
+      elasticsearch: { condition: service_healthy }
+    restart: "no"
+
+  ingest-api:
+    build: { context: ., dockerfile: ingest_api/Dockerfile }
+    environment:
+      <<: [*es-env, *allowlist]
+      AGENT_TOKENS: '{"agenta": "dev-token-agenta-000000", "agentb": "dev-token-agentb-000000"}'
+      ON_DISALLOWED_REF: mark
+    ports: ["8080:8080"]
+    depends_on:
+      es-setup: { condition: service_completed_successfully }
+
+  artifact-worker:
+    build: { context: ., dockerfile: artifact_worker/Dockerfile }
+    environment:
+      <<: [*es-env, *allowlist]
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_BUCKET: agent-artifacts
+      ARTIFACT_RETENTION_DAYS: "7"
+      WORKER_BACKOFF_BASE_SECONDS: "5"  # 本機縮短重試間隔
+      WORKER_MAX_ATTEMPTS: "3"
+    depends_on:
+      es-setup: { condition: service_completed_successfully }
+      minio: { condition: service_healthy }
+
+volumes:
+  esdata:
+  miniodata:

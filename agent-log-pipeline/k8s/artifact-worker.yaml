@@ -1,0 +1,70 @@
+# artifact-worker：不開 port、不收外部流量；多個 replica 靠 ES 樂觀鎖 + lease 分工。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: artifact-worker
+  labels: { app: artifact-worker }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: artifact-worker }
+  template:
+    metadata:
+      labels: { app: artifact-worker }
+    spec:
+      # 收到 SIGTERM 會做完手上那批；超過就被砍，lease 過期後由其他 worker 接手
+      terminationGracePeriodSeconds: 150
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: worker
+          image: agent-log-artifact-worker
+          envFrom:
+            - configMapRef: { name: artifact-allowlist }    # 與 ingest-api 共用同一份白名單
+            - secretRef: { name: artifact-worker-secrets }   # ES_API_KEY, MINIO_ACCESS_KEY, MINIO_SECRET_KEY
+          env:
+            - { name: ES_URL, value: "https://elasticsearch-es-http.elastic.svc:9200" }
+            - { name: ES_CA_CERT, value: /etc/es-ca/ca.crt }
+            - { name: MINIO_ENDPOINT, value: "minio.my-storage.svc:9000" }
+            - { name: MINIO_BUCKET, value: agent-artifacts }
+            - { name: MINIO_SECURE, value: "false" }
+            - { name: MINIO_MANAGE_BUCKET, value: "true" }       # 沒有建 bucket 權限時設 false，由管理員先建好
+            - { name: ARTIFACT_RETENTION_DAYS, value: "30" }      # 與 LOG_RETENTION_DAYS 對齊
+            - { name: WORKER_CONCURRENCY, value: "8" }
+            - { name: WORKER_BATCH_SIZE, value: "20" }
+            - { name: WORKER_LEASE_SECONDS, value: "300" }
+            - { name: DOWNLOAD_TIMEOUT_SECONDS, value: "120" }
+            - { name: MAX_ARTIFACT_BYTES, value: "524288000" }   # 500MB
+            - { name: DOWNLOAD_TMP_DIR, value: /scratch }
+          volumeMounts:
+            - { name: es-ca, mountPath: /etc/es-ca, readOnly: true }
+            - { name: scratch, mountPath: /scratch }
+            - { name: tmp, mountPath: /tmp }
+          livenessProbe:    # 主迴圈每輪寫 heartbeat；超過 3 分鐘沒更新代表卡住
+            exec:
+              command: ["sh", "-c", "test $(( $(date +%s) - $(cat /tmp/worker-heartbeat) )) -lt 180"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 200m, memory: 256Mi, ephemeral-storage: 1Gi }
+            # 暫存檔大小上限 = WORKER_CONCURRENCY × MAX_ARTIFACT_BYTES
+            limits: { memory: 512Mi, ephemeral-storage: 5Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      volumes:
+        - name: es-ca
+          secret: { secretName: elasticsearch-es-http-certs-public }
+        - name: scratch
+          emptyDir: { sizeLimit: 5Gi }
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: artifact-worker
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: artifact-worker }

@@ -1,0 +1,33 @@
+# 網路層再擋一次（白名單之外的第二道防線）。namespace / label 請依實際環境調整。
+# ingest-api：只允許連 ES 與 DNS（它不需要下載任何東西）。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ingest-api-egress
+spec:
+  podSelector: { matchLabels: { app: ingest-api } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: elastic } } }]
+      ports: [{ port: 9200 }]
+    - to: [{ namespaceSelector: {}, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+---
+# artifact-worker：只允許連 ES、自己的 MinIO、artifact 來源、DNS。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: artifact-worker-egress
+spec:
+  podSelector: { matchLabels: { app: artifact-worker } }
+  policyTypes: [Ingress, Egress]
+  ingress: []   # 不接受任何連入
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: elastic } } }]
+      ports: [{ port: 9200 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: my-storage } } }]
+      ports: [{ port: 9000 }]
+    # artifact 來源（對方的 MinIO / file service）；依實際位置調整
+    - to: [{ namespaceSelector: { matchLabels: { artifact-source: "true" } } }]
+    - to: [{ namespaceSelector: {}, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
