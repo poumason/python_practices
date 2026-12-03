@@ -1,0 +1,32 @@
+# 一次性建立 ILM / ingest pipeline / index template / artifact-registry；可重複執行。
+# Job 的 spec 不可修改：改了 config.env 想重跑時，先刪掉再 apply：
+#   kubectl delete job es-setup -n agent-logs && kubectl apply -k k8s/app
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: es-setup
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: setup
+          image: agent-log-ingest-api
+          command: ["python", "-m", "es_setup.setup"]
+          envFrom:
+            - configMapRef: { name: agent-log-config }
+            - secretRef: { name: es-setup-secrets }      # ES_API_KEY
+          volumeMounts:
+            - { name: es-ca, mountPath: /etc/es-ca, readOnly: true }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      volumes:
+        - name: es-ca
+          secret: { secretName: es-ca }                  # bootstrap-secrets.sh 從 ECK 複製過來

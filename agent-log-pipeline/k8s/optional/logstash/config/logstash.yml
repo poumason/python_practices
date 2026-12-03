@@ -1,0 +1,9 @@
+api.http.host: 0.0.0.0
+pipeline.ecs_compatibility: v8
+# persistent queue：事件先落到磁碟（PVC）才回 200，pod 重啟不會掉資料
+queue.type: persisted
+queue.max_bytes: 4gb
+path.queue: /usr/share/logstash/data/queue
+# ES 回 400 / 404（mapping 衝突等）的事件放到 DLQ，不會無限重試卡住 pipeline
+dead_letter_queue.enable: true
+xpack.monitoring.enabled: false

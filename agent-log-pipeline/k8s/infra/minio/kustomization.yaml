@@ -1,0 +1,11 @@
+# 單節點 MinIO：給「還沒有自己的 MinIO」或測試環境用。已經有 MinIO 的話跳過整個目錄，
+# 並修改 k8s/app/config.env 的 MINIO_ENDPOINT。
+# 正式環境的 HA MinIO 請用 MinIO Operator 或既有的 object storage。
+#
+#   kubectl apply -k k8s/infra/minio
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: my-storage
+resources:
+  - namespace.yaml
+  - minio.yaml

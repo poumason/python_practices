@@ -1,0 +1,41 @@
+# 模擬「其他團隊的內部 file service」。namespace 帶 artifact-source=true，
+# 讓 artifact-worker 的 NetworkPolicy 允許連過來。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: artifact-source
+  labels: { artifact-source: "true" }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: fileserver-files, namespace: artifact-source }
+data:
+  build.log: |
+    build log line 1
+    build log line 2
+  eval-report.json: |
+    {"score": 0.93, "cases": 120}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: fileserver, namespace: artifact-source }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: fileserver } }
+  template:
+    metadata: { labels: { app: fileserver } }
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          volumeMounts: [{ name: files, mountPath: /usr/share/nginx/html/files }]
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
+      volumes: [{ name: files, configMap: { name: fileserver-files } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: fileserver, namespace: artifact-source }
+spec:
+  selector: { app: fileserver }
+  ports: [{ port: 80, targetPort: 80 }]

@@ -1,0 +1,46 @@
+# 3 個節點都兼任 master + data + ingest：可以容忍 1 個節點故障。
+# ECK 會自動建立：
+#   elasticsearch-es-http                 Service（https，:9200）
+#   elasticsearch-es-elastic-user         Secret（elastic 超級使用者密碼）
+#   elasticsearch-es-http-certs-public    Secret（自簽 CA，應用程式要信任它）
+#   elasticsearch-es-default              PodDisruptionBudget（一次最多停 1 個）
+apiVersion: elasticsearch.k8s.elastic.co/v1
+kind: Elasticsearch
+metadata:
+  name: elasticsearch
+spec:
+  version: 8.17.4
+  nodeSets:
+    - name: default
+      count: 3
+      config:
+        node.roles: [master, data, ingest]
+        # 正式環境建議在 node 上設 vm.max_map_count=262144，並刪掉這行（mmap 效能較好）。
+        # 無法改 node 的 sysctl 時保留這行。
+        node.store.allow_mmap: false
+      podTemplate:
+        spec:
+          affinity:
+            # 強制 3 個 pod 在不同 node：一台 node 掛掉只影響一個 ES 節點。
+            # node 少於 3 台時 pod 會 Pending，這時改成 preferred（見 k8s/overlays/kind）。
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - topologyKey: kubernetes.io/hostname
+                  labelSelector:
+                    matchLabels:
+                      elasticsearch.k8s.elastic.co/cluster-name: elasticsearch
+          containers:
+            - name: elasticsearch
+              # ES 8 會依 memory limit 自動把 heap 設成約 50%（上限 31GB），不用另外設 ES_JAVA_OPTS
+              resources:
+                requests: { cpu: "1", memory: 4Gi }
+                limits: { memory: 4Gi }
+      volumeClaimTemplates:
+        - metadata:
+            name: elasticsearch-data     # ECK 規定的名稱，不要改
+          spec:
+            accessModes: [ReadWriteOnce]
+            # 容量估算：每日 log 量 × (1 + replica) × 1.1 × 保留天數 ÷ 0.85，再平均到 3 個節點
+            resources:
+              requests: { storage: 100Gi }
+            # storageClassName: fast-ssd   # 建議用 SSD 或高 IOPS 的 storage class

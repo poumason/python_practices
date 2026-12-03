@@ -1,0 +1,26 @@
+# 備案：Logstash 入口（kustomize Component）。
+# 只有在「有團隊不能用 HTTP POST、只能用 Beats / Logstash 送 log」時才需要。
+# 差異與限制見 docs/logstash-alternative.md。
+#
+# 啟用：在 k8s/app/kustomization.yaml 打開
+#   components:
+#     - ../optional/logstash
+# 再 `kubectl apply -k k8s/app`。Logstash 會與 ingest-api 共用同一份白名單 ConfigMap。
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - logstash.yaml
+
+# Component 不會繼承引用端以外的 namespace 設定，所以這裡明確寫死 agent-logs
+# （要與 ingest-api 同一個 namespace，才能共用白名單 ConfigMap 與 AGENT_TOKENS Secret）。
+configMapGenerator:
+  - name: logstash-pipeline
+    namespace: agent-logs
+    files: [pipeline/10-input.conf, pipeline/20-filter.conf, pipeline/30-output.conf]
+  - name: logstash-ruby
+    namespace: agent-logs
+    files: [ruby/agent_logs.rb]
+  - name: logstash-settings
+    namespace: agent-logs
+    files: [config/logstash.yml, config/pipelines.yml]

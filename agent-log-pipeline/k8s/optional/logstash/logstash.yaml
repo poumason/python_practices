@@ -1,0 +1,108 @@
+# Logstash 備案入口。persistent queue 需要磁碟，所以是 StatefulSet + PVC（不是 Deployment）。
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: logstash
+  namespace: agent-logs
+  labels: { app: logstash }
+spec:
+  serviceName: logstash
+  replicas: 2
+  selector:
+    matchLabels: { app: logstash }
+  template:
+    metadata:
+      labels: { app: logstash }
+    spec:
+      terminationGracePeriodSeconds: 120   # 讓 queue 裡的事件盡量送完
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000 }
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector: { matchLabels: { app: logstash } }
+      containers:
+        - name: logstash
+          image: docker.elastic.co/logstash/logstash:8.17.4
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: api, containerPort: 9600 }
+          envFrom:
+            - configMapRef: { name: artifact-allowlist }   # 與 ingest-api 共用
+          env:
+            - name: ES_URL
+              valueFrom: { configMapKeyRef: { name: agent-log-config, key: ES_URL } }
+            - name: ES_API_KEY_RAW                           # Logstash 要 "id:api_key" 格式（不是 encoded）
+              valueFrom: { secretKeyRef: { name: logstash-secrets, key: ES_API_KEY_RAW } }
+            - name: AGENT_TOKENS                             # 與 ingest-api 共用
+              valueFrom: { secretKeyRef: { name: ingest-api-secrets, key: AGENT_TOKENS } }
+            - { name: LS_JAVA_OPTS, value: "-Xms1g -Xmx1g" }
+          volumeMounts:
+            - { name: data, mountPath: /usr/share/logstash/data }
+            - { name: pipeline, mountPath: /usr/share/logstash/pipeline, readOnly: true }
+            - { name: ruby, mountPath: /usr/share/logstash/ruby, readOnly: true }
+            - { name: settings, mountPath: /usr/share/logstash/config/logstash.yml, subPath: logstash.yml, readOnly: true }
+            - { name: settings, mountPath: /usr/share/logstash/config/pipelines.yml, subPath: pipelines.yml, readOnly: true }
+            - { name: es-ca, mountPath: /etc/es-ca, readOnly: true }
+          readinessProbe:
+            httpGet: { path: /, port: api }
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /, port: api }
+            initialDelaySeconds: 120
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 500m, memory: 2Gi }
+            limits: { memory: 2Gi }
+      volumes:
+        - name: pipeline
+          configMap: { name: logstash-pipeline }
+        - name: ruby
+          configMap: { name: logstash-ruby }
+        - name: settings
+          configMap: { name: logstash-settings }
+        - name: es-ca
+          secret: { secretName: es-ca }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: { storage: 10Gi }   # > queue.max_bytes + DLQ
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: logstash
+  namespace: agent-logs
+  labels: { app: logstash }
+spec:
+  selector: { app: logstash }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: logstash
+  namespace: agent-logs
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: logstash }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: logstash
+  namespace: agent-logs
+spec:
+  podSelector: { matchLabels: { app: logstash } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: elastic } } }]
+      ports: [{ port: 9200 }]
+    - to: [{ namespaceSelector: {}, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]

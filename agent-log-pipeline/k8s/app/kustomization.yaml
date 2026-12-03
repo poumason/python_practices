@@ -1,0 +1,45 @@
+# 應用程式本身：ingest-api、artifact-worker、es-setup Job。
+#
+#   kubectl apply -k k8s/app
+#
+# 前置條件（見 docs/deploy-k8s.md）：
+#   1. Elasticsearch 已存在（沒有的話用 k8s/infra/elasticsearch）
+#   2. MinIO 已存在（沒有的話用 k8s/infra/minio）
+#   3. 已執行 k8s/scripts/bootstrap-secrets.sh 建好 Secret 與 CA
+#
+# 設定檔：
+#   config.env     ES / MinIO 位址、保留天數 → ConfigMap agent-log-config
+#   allowlist.env  artifact 來源白名單       → ConfigMap artifact-allowlist
+# 兩者都由 configMapGenerator 產生，名稱帶內容 hash：
+# 修改後重新 apply → ConfigMap 名稱改變 → 引用它的 Deployment 自動 rolling update。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: agent-logs
+
+resources:
+  - namespace.yaml
+  - es-setup-job.yaml
+  - ingest-api.yaml
+  - artifact-worker.yaml
+  - networkpolicy.yaml
+  # 叢集外的團隊要送 log 時再打開，並修改 host / TLS
+  # - ingress.yaml
+
+# 備案：Logstash 入口（只有團隊不能用 HTTP POST 時才需要；見 docs/logstash-alternative.md）
+# 啟用前先用 WITH_LOGSTASH=1 執行 bootstrap-secrets.sh
+# components:
+#   - ../optional/logstash
+
+configMapGenerator:
+  - name: agent-log-config
+    envs: [config.env]
+  - name: artifact-allowlist
+    envs: [allowlist.env]
+
+images:
+  - name: agent-log-ingest-api
+    newName: your-registry/agent-log-ingest-api
+    newTag: "0.1.0"
+  - name: agent-log-artifact-worker
+    newName: your-registry/agent-log-artifact-worker
+    newTag: "0.1.0"

@@ -99,6 +99,9 @@ REGISTRY_SETTINGS = {
 REGISTRY_MAPPINGS = {
     "dynamic": "strict",
     "properties": {
+        # Logstash 備案寫入時一定會帶這兩個欄位；ingest-api 不會寫
+        "@timestamp": {"type": "date"},
+        "@version": {"type": "keyword"},
         "artifact_id": {"type": "keyword"},
         "url": {"type": "keyword", "ignore_above": 8191},
         "url_host": {"type": "keyword"},

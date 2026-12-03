@@ -1,0 +1,19 @@
+# 查 log 用。ECK 會自動接上同 namespace 的 elasticsearch，登入帳號 elastic，
+# 密碼在 Secret elasticsearch-es-elastic-user。
+#   kubectl port-forward -n elastic svc/kibana-kb-http 5601   → https://localhost:5601
+apiVersion: kibana.k8s.elastic.co/v1
+kind: Kibana
+metadata:
+  name: kibana
+spec:
+  version: 8.17.4
+  count: 1
+  elasticsearchRef:
+    name: elasticsearch
+  podTemplate:
+    spec:
+      containers:
+        - name: kibana
+          resources:
+            requests: { cpu: 200m, memory: 1Gi }
+            limits: { memory: 1Gi }

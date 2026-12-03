@@ -1,9 +1,11 @@
-# 網路層再擋一次（白名單之外的第二道防線）。namespace / label 請依實際環境調整。
-# ingest-api：只允許連 ES 與 DNS（它不需要下載任何東西）。
+# 網路層的第二道防線（第一道是應用程式的白名單）。namespace 名稱請依實際環境調整。
+# 需要 CNI 支援 NetworkPolicy（Calico、Cilium 等）；不支援時這些物件不會生效，但也不會造成錯誤。
+#
+# ingest-api：只能連 ES 和 DNS，它不需要下載任何東西。
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: ingest-api-egress
+  name: ingest-api
 spec:
   podSelector: { matchLabels: { app: ingest-api } }
   policyTypes: [Egress]
@@ -13,21 +15,22 @@ spec:
     - to: [{ namespaceSelector: {}, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
       ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
 ---
-# artifact-worker：只允許連 ES、自己的 MinIO、artifact 來源、DNS。
+# artifact-worker：不接受任何連入；只能連 ES、自己的 MinIO、artifact 來源、DNS。
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: artifact-worker-egress
+  name: artifact-worker
 spec:
   podSelector: { matchLabels: { app: artifact-worker } }
   policyTypes: [Ingress, Egress]
-  ingress: []   # 不接受任何連入
+  ingress: []
   egress:
     - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: elastic } } }]
       ports: [{ port: 9200 }]
     - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: my-storage } } }]
       ports: [{ port: 9000 }]
-    # artifact 來源（對方的 MinIO / file service）；依實際位置調整
+    # artifact 來源（對方的 MinIO / file service）：替來源 namespace 加上 label artifact-source=true，
+    # 或改成 ipBlock 指定來源的網段。
     - to: [{ namespaceSelector: { matchLabels: { artifact-source: "true" } } }]
     - to: [{ namespaceSelector: {}, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
       ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]

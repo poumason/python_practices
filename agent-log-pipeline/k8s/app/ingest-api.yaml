@@ -1,4 +1,4 @@
-# ingest-api：stateless，可水平擴展。狀態都在 ES，pod 隨時可以被砍。
+# ingest-api：給 log provider POST 的入口。stateless，狀態都在 ES，pod 可隨時被砍。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -8,40 +8,60 @@ spec:
   replicas: 2
   selector:
     matchLabels: { app: ingest-api }
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
   template:
     metadata:
       labels: { app: ingest-api }
     spec:
       terminationGracePeriodSeconds: 30
       affinity:
-        podAntiAffinity:   # 分散到不同 node
+        podAntiAffinity:   # 盡量分散到不同 node
           preferredDuringSchedulingIgnoredDuringExecution:
             - weight: 100
               podAffinityTerm:
                 topologyKey: kubernetes.io/hostname
                 labelSelector: { matchLabels: { app: ingest-api } }
       securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      initContainers:
+        # es-setup 完成（template 存在）才啟動，避免 log-{agent} 被建成一般 index
+        - name: wait-for-setup
+          image: agent-log-ingest-api
+          command: ["python", "-m", "common.wait_for_setup"]
+          envFrom:
+            - configMapRef: { name: agent-log-config }
+          env:
+            - name: ES_API_KEY
+              valueFrom: { secretKeyRef: { name: ingest-api-secrets, key: ES_API_KEY } }
+          volumeMounts:
+            - { name: es-ca, mountPath: /etc/es-ca, readOnly: true }
+          resources:
+            requests: { cpu: 10m, memory: 64Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
       containers:
         - name: api
           image: agent-log-ingest-api
           ports: [{ name: http, containerPort: 8080 }]
           envFrom:
+            - configMapRef: { name: agent-log-config }
             - configMapRef: { name: artifact-allowlist }   # ARTIFACT_URL_ALLOWLIST
             - secretRef: { name: ingest-api-secrets }       # ES_API_KEY, AGENT_TOKENS
           env:
-            - { name: ES_URL, value: "https://elasticsearch-es-http.elastic.svc:9200" }
-            - { name: ES_CA_CERT, value: /etc/es-ca/ca.crt }
-            - { name: ON_DISALLOWED_REF, value: mark }
+            - { name: ON_DISALLOWED_REF, value: mark }      # mark | reject
             - { name: MAX_BODY_BYTES, value: "5242880" }
             - { name: MAX_DOCS_PER_REQUEST, value: "1000" }
             - { name: MAX_INFLIGHT_REQUESTS, value: "64" }
           volumeMounts:
             - { name: es-ca, mountPath: /etc/es-ca, readOnly: true }
-          readinessProbe:   # ES 連不到時不收流量
+          readinessProbe:   # ES 連不到就先不收流量
             httpGet: { path: /readyz, port: http }
             periodSeconds: 10
             failureThreshold: 3
-          livenessProbe:    # 只看 process，不看 ES，避免 ES 抖動時把 pod 全部重啟
+          livenessProbe:    # 只看 process；不看 ES，避免 ES 抖動時把 pod 全部重啟
             httpGet: { path: /healthz, port: http }
             periodSeconds: 20
           resources:
@@ -53,12 +73,13 @@ spec:
             capabilities: { drop: [ALL] }
       volumes:
         - name: es-ca
-          secret: { secretName: elasticsearch-es-http-certs-public }
+          secret: { secretName: es-ca }
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: ingest-api
+  labels: { app: ingest-api }
 spec:
   selector: { app: ingest-api }
   ports: [{ name: http, port: 80, targetPort: http }]

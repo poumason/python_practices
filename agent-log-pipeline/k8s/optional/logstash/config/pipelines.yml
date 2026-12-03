@@ -1,0 +1,3 @@
+- pipeline.id: agent-logs
+  # 只載入 10-、20-、30- 開頭的檔案，不會載入 image 內建的 logstash.conf
+  path.config: "/usr/share/logstash/pipeline/[0-9]*.conf"

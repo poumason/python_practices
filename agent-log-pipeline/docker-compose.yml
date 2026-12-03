@@ -95,6 +95,26 @@ services:
       es-setup: { condition: service_completed_successfully }
       minio: { condition: service_healthy }
 
+  # 備案：Logstash 入口（docker compose --profile logstash up -d）
+  # 與 ingest-api 用同樣的 token 與白名單，送到 http://localhost:8090
+  logstash:
+    profiles: [logstash]
+    image: docker.elastic.co/logstash/logstash:8.17.4
+    environment:
+      <<: [*es-env, *allowlist]
+      AGENT_TOKENS: '{"agenta": "dev-token-agenta-000000", "agentb": "dev-token-agentb-000000"}'
+      LS_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - ./k8s/optional/logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+      - ./k8s/optional/logstash/config/pipelines.yml:/usr/share/logstash/config/pipelines.yml:ro
+      - ./k8s/optional/logstash/pipeline/10-input.conf:/usr/share/logstash/pipeline/10-input.conf:ro
+      - ./k8s/optional/logstash/pipeline/20-filter.conf:/usr/share/logstash/pipeline/20-filter.conf:ro
+      - ./samples/logstash/30-output.local.conf:/usr/share/logstash/pipeline/30-output.conf:ro
+      - ./k8s/optional/logstash/ruby:/usr/share/logstash/ruby:ro
+    ports: ["8090:8080"]
+    depends_on:
+      es-setup: { condition: service_completed_successfully }
+
 volumes:
   esdata:
   miniodata:

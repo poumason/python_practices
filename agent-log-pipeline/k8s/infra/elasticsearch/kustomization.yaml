@@ -1,0 +1,14 @@
+# 3 節點 Elasticsearch（HA）+ Kibana，用 ECK operator 管理。已經有 ES 的話可以跳過整個目錄。
+#
+# 1. 先裝 ECK operator（cluster 層級，只需要一次）：
+#      kubectl create -f https://download.elastic.co/downloads/eck/2.16.1/crds.yaml
+#      kubectl apply  -f https://download.elastic.co/downloads/eck/2.16.1/operator.yaml
+# 2. kubectl apply -k k8s/infra/elasticsearch
+# 3. 等到 HEALTH 變 green：kubectl get elasticsearch -n elastic -w
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: elastic
+resources:
+  - namespace.yaml
+  - elasticsearch.yaml
+  - kibana.yaml

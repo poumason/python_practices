@@ -1,0 +1,20 @@
+# 叢集外的團隊要送 log 時才需要。預設不在 kustomization 裡，要用時在 kustomization.yaml 打開。
+# 請修改 host、ingressClassName、TLS secret。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ingest-api
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "5m"   # 與 MAX_BODY_BYTES 對齊
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [agent-logs.example.com]
+      secretName: agent-logs-tls
+  rules:
+    - host: agent-logs.example.com
+      http:
+        paths:
+          - path: /v1/logs
+            pathType: Prefix
+            backend: { service: { name: ingest-api, port: { name: http } } }

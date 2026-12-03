@@ -1,0 +1,101 @@
+# 本機 kind 驗證用：整套一起部署（ES + MinIO + app + Logstash 備案 + 模擬的 artifact 來源）。
+# 目的是驗證「接線」（API key 權限、TLS、NetworkPolicy、白名單、initContainer 順序），不是驗證 HA：
+#   * ES 縮成 1 個節點、replica 0（3 節點版在 k8s/infra/elasticsearch，Docker 有 12GB+ 記憶體時可把 count 改回 3）
+#   * Logstash 預設 0 個 replica；要試時：kubectl scale statefulset/logstash -n agent-logs --replicas=1
+# 步驟見 docs/deploy-k8s.md「用 kind 在本機驗證」。
+#
+#   kubectl apply -k k8s/overlays/kind
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../infra/elasticsearch
+  - ../../infra/minio
+  - ../../app
+  - fileserver.yaml
+
+components:
+  - ../../optional/logstash
+
+configMapGenerator:
+  - name: agent-log-config
+    namespace: agent-logs
+    behavior: merge
+    literals:
+      - LOG_RETENTION_DAYS=7
+      - ARTIFACT_RETENTION_DAYS=7
+      - LOG_NUMBER_OF_REPLICAS=0
+      - REGISTRY_NUMBER_OF_REPLICAS=0
+  - name: artifact-allowlist
+    namespace: agent-logs
+    behavior: replace
+    literals:
+      - ARTIFACT_URL_ALLOWLIST=fileserver.artifact-source.svc,minio.my-storage.svc:9000
+
+# 本機 build 後用 `kind load docker-image` 載入，不需要 registry。
+# name 要寫 base（k8s/app）改名後的名稱。
+images:
+  - name: your-registry/agent-log-ingest-api
+    newName: agent-log-ingest-api
+    newTag: dev
+  - name: your-registry/agent-log-artifact-worker
+    newName: agent-log-artifact-worker
+    newTag: dev
+
+patches:
+  - target: { kind: Elasticsearch, name: elasticsearch }
+    patch: |-
+      - op: replace
+        path: /spec/nodeSets/0/count
+        value: 1
+      - op: replace
+        path: /spec/nodeSets/0/podTemplate/spec/affinity
+        value:
+          podAntiAffinity:
+            preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  topologyKey: kubernetes.io/hostname
+                  labelSelector:
+                    matchLabels: { elasticsearch.k8s.elastic.co/cluster-name: elasticsearch }
+      - op: replace
+        path: /spec/nodeSets/0/podTemplate/spec/containers/0/resources
+        value: { requests: { cpu: 200m, memory: 1Gi }, limits: { memory: 1Gi } }
+      - op: replace
+        path: /spec/nodeSets/0/volumeClaimTemplates/0/spec/resources/requests/storage
+        value: 2Gi
+  - target: { kind: Kibana, name: kibana }
+    patch: |-
+      $patch: delete
+      apiVersion: kibana.k8s.elastic.co/v1
+      kind: Kibana
+      metadata: { name: kibana }
+  - target: { kind: StatefulSet, name: minio }
+    patch: |-
+      - op: replace
+        path: /spec/volumeClaimTemplates/0/spec/resources/requests/storage
+        value: 1Gi
+  - target: { kind: StatefulSet, name: logstash }
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 0
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value: { requests: { cpu: 200m, memory: 1Gi }, limits: { memory: 1Gi } }
+      - op: replace
+        path: /spec/template/spec/containers/0/env/3/value
+        value: "-Xms512m -Xmx512m"
+      - op: replace
+        path: /spec/volumeClaimTemplates/0/spec/resources/requests/storage
+        value: 1Gi
+  - target: { kind: Deployment, name: "ingest-api|artifact-worker" }
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target: { kind: HorizontalPodAutoscaler, name: ingest-api }
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
