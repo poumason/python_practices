@@ -141,3 +141,28 @@ def test_parse_agent_tokens():
     for bad in ('{"Agent-A": "aaaaaaaaaaaaaaaa"}', '{"a": "short"}', '[1]'):
         with pytest.raises(ValueError):
             parse_agent_tokens(bad)
+
+
+def test_openapi_exposes_body_and_bearer_for_swagger():
+    with make_client(FakeES()) as c:
+        spec = c.get("/docs/swagger.json").json()
+        op = spec["paths"]["/v1/logs"]["post"]
+        assert "application/json" in op["requestBody"]["content"]
+        assert op["security"] == [{"HTTPBearer": []}]
+        assert spec["components"]["securitySchemes"]["HTTPBearer"]["scheme"] == "bearer"
+        assert "host" not in spec
+
+
+def test_swagger_ui_served_locally_without_cdn():
+    with make_client(FakeES()) as c:
+        html = c.get("/docs").text
+        assert "/docs/static/swagger-ui-bundle.js" in html
+        assert "cdn.jsdelivr" not in html and "unpkg" not in html
+        assert c.get("/docs/static/swagger-ui-bundle.js").status_code == 200
+        assert c.get("/redoc").status_code == 404
+
+
+def test_non_bearer_scheme_rejected():
+    with make_client(FakeES()) as c:
+        r = c.post("/v1/logs", json={}, headers={"Authorization": f"Basic {TOKEN}"})
+        assert r.status_code == 401

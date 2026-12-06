@@ -73,6 +73,7 @@ docker compose up -d --build
 | 服務 | 位址 |
 |---|---|
 | ingest-api | http://localhost:8080 （測試 token：`dev-token-agenta-000000`） |
+| Swagger UI | http://localhost:8080/docs （按 Authorize 填 token 後，可直接 Try it out；靜態檔由服務自己提供，不連外網） |
 | Elasticsearch | http://localhost:9200 |
 | MinIO console | http://localhost:9001 （minioadmin / minioadmin） |
 | 模擬 file service | http://localhost:8081/files/ （compose 內部位址：`http://fileserver/files/`） |

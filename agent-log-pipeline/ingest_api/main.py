@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from elasticsearch import ApiError, TransportError
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from swagger_ui import api_doc
 
 from common.es import make_async_client
 from ingest_api.config import Settings
@@ -36,6 +38,37 @@ from ingest_api.plan import (
 )
 
 log = logging.getLogger("ingest_api")
+
+# body 是自己串流讀取的（才能在超過 MAX_BODY_BYTES 時提早中斷），
+# FastAPI 看不到它，所以要手動寫進 OpenAPI，Swagger 才會出現可編輯的 request body。
+_LOG_EXAMPLE = {
+    "message": "build finished",
+    "level": "info",
+    "ref": ["http://fileserver/files/build.log"],
+}
+INGEST_REQUEST_BODY = {
+    "required": True,
+    "content": {
+        "application/json": {
+            "schema": {
+                "oneOf": [
+                    {"type": "object", "additionalProperties": True},
+                    {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": True}},
+                ],
+            },
+            "examples": {
+                "single": {"summary": "一筆 log", "value": _LOG_EXAMPLE},
+                "batch": {
+                    "summary": "多筆 log",
+                    "value": [_LOG_EXAMPLE, {"message": "no artifact", "level": "debug"}],
+                },
+                "no_ref": {"summary": "沒有 ref", "value": {"message": "hello"}},
+            },
+        }
+    },
+}
+
+bearer_scheme = HTTPBearer(auto_error=False, description="AGENT_TOKENS 裡的 token")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
 
@@ -56,13 +89,17 @@ def create_app(settings: Settings | None = None, es=None) -> FastAPI:
         if es is None:
             await app.state.es.close()
 
-    app = FastAPI(title="agent-log ingest-api", lifespan=lifespan)
+    # FastAPI 內建的 /docs、/redoc 會從 CDN 載入 JS/CSS，在擋外網的環境打不開；
+    # 改用 swagger-ui-py，靜態檔包在套件裡，由本服務自己提供。
+    app = FastAPI(title="agent-log ingest-api", lifespan=lifespan, docs_url=None, redoc_url=None)
 
-    def authenticate(request: Request) -> str:
-        header = request.headers.get("authorization", "")
-        scheme, _, token = header.partition(" ")
-        if scheme.lower() != "bearer" or not token:
+    def authenticate(
+        request: Request,
+        credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    ) -> str:
+        if credentials is None or not credentials.credentials:
             raise HTTPException(401, "missing bearer token", headers={"WWW-Authenticate": "Bearer"})
+        token = credentials.credentials
         agent = None
         # 逐一 compare_digest，避免用 dict 查詢造成的時序差異
         for known, name in request.app.state.settings.token_to_agent.items():
@@ -96,7 +133,13 @@ def create_app(settings: Settings | None = None, es=None) -> FastAPI:
             pass
         return JSONResponse({"status": "elasticsearch unreachable"}, status_code=503)
 
-    @app.post("/v1/logs")
+    @app.post(
+        "/v1/logs",
+        summary="寫入 log",
+        description="body 可以是一筆 log（JSON object）或多筆（JSON array）。"
+        "先按右上角 Authorize 填入 token（不用加 Bearer 前綴）。",
+        openapi_extra={"requestBody": INGEST_REQUEST_BODY},
+    )
     async def ingest(request: Request, agent: str = Depends(authenticate)):
         s: Settings = request.app.state.settings
         es = request.app.state.es
@@ -168,6 +211,15 @@ def create_app(settings: Settings | None = None, es=None) -> FastAPI:
         )
         return JSONResponse(response, status_code=status_code)
 
+    # 必須在所有 route 定義完之後呼叫，app.openapi() 才會包含它們
+    api_doc(
+        app,
+        config=app.openapi(),
+        url_prefix="/docs",
+        title="agent-log ingest-api",
+        host_inject=False,  # OpenAPI 3 不使用 host；注入反而讓 Swagger 報錯
+        parameters={"persistAuthorization": "true", "tryItOutEnabled": "true"},
+    )
     return app
 
 

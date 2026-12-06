@@ -1,5 +1,14 @@
 # API（給 log provider）
 
+## 用 Swagger UI 測試
+
+打開 `http://<ingest-api>/docs`：
+
+1. 按右上角 **Authorize**，填入 token（不用加 `Bearer ` 前綴），再按 Authorize。
+2. 展開 `POST /v1/logs`，從 Examples 選一個範本（一筆、多筆、沒有 ref），修改後按 **Execute**。
+
+Swagger UI 由 `swagger-ui-py` 提供，JS/CSS 都包在套件裡，由 ingest-api 自己提供，**不會連到任何 CDN**，所以在擋外網的環境也能用。OpenAPI 定義在 `/docs/swagger.json`。FastAPI 內建的 `/docs`、`/redoc` 已經關閉，因為它們會從 CDN 載入。
+
 ## `POST /v1/logs`
 
 ```http
