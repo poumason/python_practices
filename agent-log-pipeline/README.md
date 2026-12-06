@@ -44,6 +44,7 @@
 | [docs/configuration.md](docs/configuration.md) | 所有環境變數，以及白名單語法 |
 | [docs/operations.md](docs/operations.md) | 日常維運：新增團隊、換 token、改白名單、重新下載、監控查詢、疑難排解 |
 | [docs/logstash-alternative.md](docs/logstash-alternative.md) | 備案：只有團隊不能用 POST 時，才啟用 Logstash 入口 |
+| [docs/temporal-worker.md](docs/temporal-worker.md) | **Temporal 版 artifact worker**：架構評估、每個 artifact 一個 workflow、在 Temporal UI 重跑失敗的下載 |
 
 ---
 
@@ -137,17 +138,19 @@ agent-log-pipeline/
 ├── common/             # 兩個服務共用：白名單、ES 連線、registry 狀態、wait_for_setup
 ├── ingest_api/         # FastAPI 入口；Dockerfile、requirements.txt
 ├── artifact_worker/    # 下載 worker；Dockerfile、requirements.txt
+├── artifact_temporal/  # Temporal 版下載 worker（workflow + activity，重用 artifact_worker 的下載與上傳）
 ├── es_setup/           # 建立 ILM / pipeline / template / registry（包在 ingest-api 的 image 裡）
 ├── k8s/
 │   ├── app/            # 應用程式：ingest-api、artifact-worker、es-setup Job、NetworkPolicy
 │   ├── infra/          # ECK Elasticsearch + Kibana、MinIO（已經有的話可以跳過）
-│   ├── optional/       # Logstash 備案（kustomize Component）
+│   ├── optional/       # Logstash 備案、Temporal 版 worker（kustomize Component）
 │   ├── overlays/kind/  # 本機 kind 驗證用
 │   └── scripts/        # bootstrap-secrets.sh
 ├── docs/
 ├── samples/            # send_logs.sh、模擬 file service 的檔案、Logstash 本機 output
 ├── tests/              # 單元測試
-└── docker-compose.yml
+├── docker-compose.yml
+└── docker-compose.temporal.yml  # 疊加：Temporal dev server + Temporal 版 worker
 ```
 
 ---
@@ -155,7 +158,7 @@ agent-log-pipeline/
 ## 已知限制
 
 - **同一個檔案用不同的 presigned URL 送來，會被當成不同的 artifact**，因為 `artifact_id` 是對完整 URL 做 hash。
-- **`dead` 的項目不會自動重試**。確認來源恢復後，要手動改回 `pending`，方法見 [operations.md](docs/operations.md#重新下載失敗的-artifact)。
+- **`dead` 的項目不會自動重試**。（改用 [Temporal 版 worker](docs/temporal-worker.md) 的話，可以在 Temporal UI 按 Reset 重跑。）確認來源恢復後，要手動改回 `pending`，方法見 [operations.md](docs/operations.md#重新下載失敗的-artifact)。
 - **來源需要認證時**（例如內部 file service 要求 token），目前不支援。可以在 worker 加上「依 host 帶 header」的設定。
 - **改白名單要重建 pod**。kustomize 會自動觸發滾動更新，但不是不重啟的熱更新。
 - **目前沒有 Prometheus metrics**，只能用 ES 查詢來監控，查詢範例見 [operations.md](docs/operations.md#監控)。

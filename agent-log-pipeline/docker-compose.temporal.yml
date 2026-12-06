@@ -1,0 +1,45 @@
+# Temporal 版 artifact worker（疊加在 docker-compose.yml 上）：
+#
+#   docker compose -f docker-compose.yml -f docker-compose.temporal.yml up -d --build
+#   ./samples/send_logs.sh
+#   打開 http://localhost:8233 看 workflow
+#
+# - 加上本機 Temporal dev server（含 UI）。公司已有 Temporal 時，拿掉 temporal 服務，
+#   把 TEMPORAL_ADDRESS / TEMPORAL_NAMESPACE 指到公司的 server 即可。
+# - 原本的 artifact-worker 設成 0 個：兩種 worker 不要同時跑同一個 registry。
+services:
+  temporal:
+    image: temporalio/temporal:1.10.1   # Temporal CLI（Server 1.32.2、UI 2.56.4）
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--ui-ip", "0.0.0.0", "--namespace", "default"]
+    ports:
+      - "7233:7233"   # gRPC（worker / client）
+      - "8233:8233"   # Temporal UI
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "localhost:7233"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  artifact-worker:
+    deploy: { replicas: 0 }
+
+  artifact-temporal-worker:
+    build: { context: ., dockerfile: artifact_temporal/Dockerfile }
+    environment:
+      ES_URL: http://elasticsearch:9200
+      ARTIFACT_URL_ALLOWLIST: ${ARTIFACT_URL_ALLOWLIST:-fileserver,minio:9000}
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_BUCKET: agent-artifacts
+      ARTIFACT_RETENTION_DAYS: "7"
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_NAMESPACE: default
+      TEMPORAL_TASK_QUEUE: artifact-download
+      DISPATCH_INTERVAL_SECONDS: "2"     # 本機縮短，方便觀察
+      WORKER_BACKOFF_BASE_SECONDS: "5"
+      WORKER_MAX_ATTEMPTS: "3"
+    depends_on:
+      es-setup: { condition: service_completed_successfully }
+      minio: { condition: service_healthy }
+      temporal: { condition: service_healthy }

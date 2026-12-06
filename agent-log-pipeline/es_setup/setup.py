@@ -121,6 +121,9 @@ REGISTRY_MAPPINGS = {
         "content_type": {"type": "keyword"},
         "size_bytes": {"type": "long"},
         "done_at": {"type": "date"},
+        # Temporal 版：對應的 workflow，方便從 registry 跳到 Temporal UI
+        "workflow_id": {"type": "keyword"},
+        "queued_at": {"type": "date"},
     },
 }
 

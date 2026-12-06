@@ -30,6 +30,11 @@ resources:
 # components:
 #   - ../optional/logstash
 
+# Temporal 版 artifact worker（公司有 Temporal 時；見 docs/temporal-worker.md）
+# 啟用後原本的 artifact-worker 會被縮成 0 個
+# components:
+#   - ../optional/temporal-worker
+
 configMapGenerator:
   - name: agent-log-config
     envs: [config.env]
@@ -42,4 +47,7 @@ images:
     newTag: "0.1.0"
   - name: agent-log-artifact-worker
     newName: your-registry/agent-log-artifact-worker
+    newTag: "0.1.0"
+  - name: agent-log-artifact-temporal-worker
+    newName: your-registry/agent-log-artifact-temporal-worker
     newTag: "0.1.0"

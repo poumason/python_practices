@@ -1,0 +1,2 @@
+-r ../artifact_worker/requirements.txt
+temporalio==1.37.0

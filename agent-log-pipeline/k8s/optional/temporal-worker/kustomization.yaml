@@ -1,0 +1,30 @@
+# Temporal 版 artifact worker（kustomize Component）。
+# 用 Temporal workflow 管理每個 artifact 的下載步驟與重試，失敗的可以在 Temporal UI 按 Reset 重跑。
+# 設計與操作見 docs/temporal-worker.md。
+#
+# 啟用：
+#   1. 修改 temporal.env（公司 Temporal 的位址、namespace），以及 temporal-worker.yaml 裡 NetworkPolicy 的 Temporal 目的地
+#   2. 在 k8s/app/kustomization.yaml 打開
+#        components:
+#          - ../optional/temporal-worker
+#   3. kubectl apply -k k8s/app
+#
+# 啟用後原本的 artifact-worker 會被縮成 0 個：兩種 worker 不要同時處理同一個 registry。
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - temporal-worker.yaml
+
+patches:
+  - target: { kind: Deployment, name: artifact-worker }
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 0
+
+# Component 不會套用引用端的 namespace 設定，所以這裡寫死 agent-logs
+configMapGenerator:
+  - name: temporal-config
+    namespace: agent-logs
+    envs: [temporal.env]

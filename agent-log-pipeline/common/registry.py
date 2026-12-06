@@ -7,6 +7,12 @@
        │                   ├─暫時性錯誤（5xx、逾時）──▶ failed ──(next_attempt_at 到了)──▶ 再被 claim
        │                   └─永久性錯誤（4xx、超過大小、不在白名單）或重試用完──▶ dead
        └── downloading 但 lease 過期（worker 掛掉）也會被重新 claim
+
+Temporal 版（artifact_temporal/）的流轉：
+
+    pending ──dispatcher 建立 workflow──▶ queued ──▶ downloading ──▶ done
+                                                        └─永久性錯誤或重試用完──▶ dead
+    重試、退避、worker 掛掉後接手都由 Temporal 負責，registry 只記錄結果與 workflow_id。
 """
 from __future__ import annotations
 
@@ -18,6 +24,7 @@ DOWNLOADING = "downloading"
 DONE = "done"
 FAILED = "failed"
 DEAD = "dead"
+QUEUED = "queued"  # 只有 Temporal 版使用：已建立 workflow，等待執行
 
 
 def artifact_id(url: str) -> str:

@@ -78,6 +78,10 @@ ingest-api、artifact-worker、Logstash 備案都讀這個值，**三者共用�
 | `DOWNLOAD_TMP_DIR` | 系統 tmp | 需要的容量是 `WORKER_CONCURRENCY` × `MAX_ARTIFACT_BYTES` |
 | `CLEANUP_INTERVAL_SECONDS` | 3600 | 多久清理一次 registry 裡過期的 `done` / `dead` 紀錄 |
 
+## Temporal 版 artifact worker
+
+與 artifact-worker 共用上面的變數（lease、batch、poll 除外），另外加上 `TEMPORAL_*` 和 `DISPATCH_*`，見 [temporal-worker.md](temporal-worker.md#設定)。
+
 ## es-setup
 
 | 變數 | 預設 | 說明 |

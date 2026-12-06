@@ -1,0 +1,123 @@
+# Temporal 版 artifact worker：不開 port、不接受連入。
+# 多個 replica 從同一個 task queue 取工作；某個 pod 掛掉時，
+# 正在下載的 activity 會在 heartbeat timeout（30 秒）後由 Temporal 改派給其他 pod。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: artifact-temporal-worker
+  namespace: agent-logs
+  labels: { app: artifact-temporal-worker }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: artifact-temporal-worker }
+  template:
+    metadata:
+      labels: { app: artifact-temporal-worker }
+    spec:
+      # SIGTERM 後最多等 60 秒讓手上的 activity 做完（graceful_shutdown_timeout），這裡多留一點
+      terminationGracePeriodSeconds: 90
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector: { matchLabels: { app: artifact-temporal-worker } }
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      initContainers:
+        - name: wait-for-setup
+          image: agent-log-artifact-temporal-worker
+          command: ["python", "-m", "common.wait_for_setup"]
+          envFrom:
+            - configMapRef: { name: agent-log-config }
+          env:
+            - name: ES_API_KEY
+              valueFrom: { secretKeyRef: { name: artifact-worker-secrets, key: ES_API_KEY } }
+          volumeMounts:
+            - { name: es-ca, mountPath: /etc/es-ca, readOnly: true }
+          resources:
+            requests: { cpu: 10m, memory: 64Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      containers:
+        - name: worker
+          image: agent-log-artifact-temporal-worker
+          envFrom:
+            - configMapRef: { name: agent-log-config }
+            - configMapRef: { name: artifact-allowlist }    # 與 ingest-api 共用同一份白名單
+            - configMapRef: { name: temporal-config }
+            - secretRef: { name: artifact-worker-secrets }   # ES_API_KEY、MINIO_*（與原本的 worker 共用）
+          env:
+            - { name: MINIO_MANAGE_BUCKET, value: "true" }
+            - { name: WORKER_CONCURRENCY, value: "8" }          # 每個 pod 同時執行的 activity 數
+            - { name: WORKER_MAX_ATTEMPTS, value: "5" }
+            - { name: WORKER_BACKOFF_BASE_SECONDS, value: "30" }
+            - { name: WORKER_BACKOFF_MAX_SECONDS, value: "1800" }
+            - { name: DOWNLOAD_TIMEOUT_SECONDS, value: "120" }
+            - { name: MAX_ARTIFACT_BYTES, value: "524288000" }   # 500MB
+            - { name: DISPATCH_INTERVAL_SECONDS, value: "10" }
+            - { name: DOWNLOAD_TMP_DIR, value: /scratch }
+          volumeMounts:
+            - { name: es-ca, mountPath: /etc/es-ca, readOnly: true }
+            - { name: temporal-tls, mountPath: /etc/temporal-tls, readOnly: true }
+            - { name: scratch, mountPath: /scratch }
+            - { name: tmp, mountPath: /tmp }
+          livenessProbe:    # 背景每 30 秒寫一次；超過 3 分鐘沒更新代表 event loop 卡住
+            exec:
+              command: ["sh", "-c", "test $(( $(date +%s) - $(cat /tmp/worker-heartbeat) )) -lt 180"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 200m, memory: 256Mi, ephemeral-storage: 1Gi }
+            # 暫存空間上限 = WORKER_CONCURRENCY × MAX_ARTIFACT_BYTES
+            limits: { memory: 512Mi, ephemeral-storage: 5Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      volumes:
+        - name: es-ca
+          secret: { secretName: es-ca }
+        - name: temporal-tls   # 沒有這個 Secret 也能啟動（Temporal 沒開 TLS 時）
+          secret: { secretName: temporal-tls, optional: true }
+        - name: scratch
+          emptyDir: { sizeLimit: 5Gi }
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: artifact-temporal-worker
+  namespace: agent-logs
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: artifact-temporal-worker }
+---
+# 與原本的 artifact-worker 相同，再加上連到 Temporal frontend
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: artifact-temporal-worker
+  namespace: agent-logs
+spec:
+  podSelector: { matchLabels: { app: artifact-temporal-worker } }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: elastic } } }]
+      ports: [{ port: 9200 }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: my-storage } } }]
+      ports: [{ port: 9000 }]
+    - to: [{ namespaceSelector: { matchLabels: { artifact-source: "true" } } }]
+    # Temporal frontend：在叢集內的話改成它的 namespace；在叢集外的話改成 ipBlock，例如
+    #   - to: [{ ipBlock: { cidr: 10.20.30.40/32 } }]
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: temporal } } }]
+      ports: [{ port: 7233 }]
+    - to: [{ namespaceSelector: {}, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
